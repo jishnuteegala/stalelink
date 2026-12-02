@@ -20,7 +20,7 @@ use quick_xml::{
     name::ResolveResult,
 };
 use unicase::UniCase;
-use url::Url;
+use url::{Host, Url};
 
 use crate::model::{DocFormat, FoundLink, Location, SourceRef};
 
@@ -59,6 +59,18 @@ fn is_http(url: &str) -> bool {
         Url::parse(url).map(|parsed| parsed.scheme().to_owned()),
         Ok(scheme) if scheme == "http" || scheme == "https"
     )
+}
+
+// Like GFM extended autolinks, a bare URL needs a dotted domain or an IP host,
+// so prose such as "https://www gives an error" is not checked as a link.
+fn is_bare_http(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && match parsed.host() {
+                Some(Host::Domain(domain)) => domain.contains('.'),
+                host => host.is_some(),
+            }
+    })
 }
 
 fn is_local_or_contact(url: &str) -> bool {
@@ -260,7 +272,7 @@ impl Extractor for TextExtractor {
         finder.kinds(&[LinkKind::Url]);
         Ok(finder
             .links(text)
-            .filter(|found| is_http(found.as_str()))
+            .filter(|found| is_bare_http(found.as_str()))
             .map(|found| link(doc, found.as_str(), found.start()..found.end()))
             .collect())
     }
@@ -269,7 +281,7 @@ impl Extractor for MarkdownExtractor {
     fn extract(&self, doc: &SourceDocument) -> Result<Vec<FoundLink>, ExtractError> {
         let text = text_of(doc)?;
         let mut links = Vec::new();
-        let mut link_ranges: Vec<Range<usize>> = Vec::new();
+        let mut suppressed: Vec<Range<usize>> = Vec::new();
         // Reference definitions carry an exact `[label]: dest` source span,
         // keyed by pulldown's own UniCase folding so a reference resolves to its
         // own definition. A second parser drives iteration below (parses are
@@ -283,8 +295,14 @@ impl Extractor for MarkdownExtractor {
         // Every reference definition is a suppression range so a URL-shaped
         // title (or the destination) is never rediscovered by linkify, whether
         // or not the definition's own destination is HTTP.
-        link_ranges.extend(ref_defs.values().cloned());
+        suppressed.extend(ref_defs.values().cloned());
         for (event, span) in Parser::new(text).into_offset_iter() {
+            // Code shows URLs as literal text (commands, placeholders, sample
+            // output), not as links the document points readers to.
+            if matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))) {
+                suppressed.push(span);
+                continue;
+            }
             let (Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -300,7 +318,7 @@ impl Extractor for MarkdownExtractor {
             else {
                 continue;
             };
-            link_ranges.push(span.clone());
+            suppressed.push(span.clone());
             if !is_http(&dest_url) && !is_local_or_contact(&dest_url) {
                 continue;
             }
@@ -326,16 +344,19 @@ impl Extractor for MarkdownExtractor {
             };
             // Suppress bare-URL rediscovery over the destination (definition
             // spans are already suppressed above).
-            link_ranges.push(dest_span.clone());
+            suppressed.push(dest_span.clone());
             links.push(link(doc, &dest_url, dest_span));
         }
         // Bare URLs in prose are not link events; linkify them, but skip any
-        // that fall inside a parsed link, destination, or definition so a
-        // single Markdown link is never counted twice.
+        // that fall inside code or a parsed link, destination, or definition
+        // so a single Markdown link is never counted twice.
         let mut finder = LinkFinder::new();
         finder.kinds(&[LinkKind::Url]);
-        for found in finder.links(text).filter(|found| is_http(found.as_str())) {
-            if link_ranges
+        for found in finder
+            .links(text)
+            .filter(|found| is_bare_http(found.as_str()))
+        {
+            if suppressed
                 .iter()
                 .any(|range| range.start <= found.start() && found.start() < range.end)
             {
@@ -443,7 +464,7 @@ impl Extractor for PdfExtractor {
             links.extend(
                 finder
                     .links(&text)
-                    .filter(|found| is_http(found.as_str()))
+                    .filter(|found| is_bare_http(found.as_str()))
                     .map(|found| {
                         binary_link(
                             doc,
@@ -1407,6 +1428,28 @@ mod tests {
             &doc.bytes[span.start as usize..span.end as usize],
             b"https://example.test/a?x=1&amp;y=2"
         );
+    }
+    #[test]
+    fn markdown_bare_urls_skip_code_and_undotted_hosts() {
+        let text = "Run `curl http://span.test/a` first.\n\n```bash\ncurl https://fenced.test/b\n```\n\n    curl https://indented.test/c\n\n### https://www gives an error\n\nSee https://prose.test/d and [x](https://link.test/e).\n";
+        let doc = document(DocFormat::Markdown, text);
+        let urls: Vec<_> = extract(&doc)
+            .unwrap()
+            .into_iter()
+            .map(|found| found.url)
+            .collect();
+        assert_eq!(urls, ["https://prose.test/d", "https://link.test/e"]);
+    }
+    #[test]
+    fn text_bare_urls_need_a_dotted_host_or_an_ip() {
+        let text = "https://www and http://localhost:3000 but https://real.test/x and http://127.0.0.1:8080/y";
+        let doc = document(DocFormat::Text, text);
+        let urls: Vec<_> = extract(&doc)
+            .unwrap()
+            .into_iter()
+            .map(|found| found.url)
+            .collect();
+        assert_eq!(urls, ["https://real.test/x", "http://127.0.0.1:8080/y"]);
     }
     #[test]
     fn markdown_autolink_is_extracted_from_inner_bytes() {

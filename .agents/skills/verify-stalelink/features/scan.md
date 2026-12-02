@@ -74,9 +74,22 @@ Preconditions:
   `PermanentRedirect`) except `HttpStatus`, which renders `HTTP <status>`;
   the human-readable detail (`anchor not found: #x`) is JSON-only - assert
   on URL + variant name or HTTP status, not the prose.
-- The directory walk honors `.gitignore`, `.ignore` and global git excludes;
-  an unexpectedly empty corpus inside a repository usually means ignore
-  rules, not clean documents.
+- The directory walk honors `.gitignore`, `.ignore` and global git excludes,
+  and skips `.git`, `.hg`, `.jj` and `.svn` below the scan root; an
+  unexpectedly empty corpus inside a repository usually means ignore rules,
+  not clean documents.
+- Bare-URL detection skips Markdown code spans and code blocks and needs a
+  dotted host or an IP (`https://www` and `http://localhost` are not
+  links) - fixture URLs meant as findings belong in prose or link syntax.
+  Raw HTML inside a `.md` file goes through the same bare-URL pass, so
+  `<a href="http://intranet/x">` there is dropped and URLs in an HTML
+  `<pre>` are still found.
+- A HEAD 403/404/405/501 is rechecked with GET, so one 404 costs two
+  requests; after HEAD 404, only a clean GET clears it, and a GET failure
+  keeps the 404.
+- The soft-404 sibling probe never runs for a site root (`/`), but deep
+  links into a single-page app that serves one shell for every route
+  still read as `Soft404`.
 - `stalelink.toml` discovery for `scan`/`fix` walks up from the first scan
   path (an ancestor toml under TMPDIR can inject `output.fail-on` or
   `cache.dir`), while `cache stats`/`cache clear` resolve config from cwd;
