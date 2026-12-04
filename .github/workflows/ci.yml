@@ -44,9 +44,14 @@ jobs:
       - uses: taiki-e/install-action@91ddec75689c4c78665b598d188dc821c5a43e5c # v2
         with:
           tool: cargo-dist@0.32.0
-      - run: npm test
+      - name: Run npm installer smoke test (Unix)
+        if: runner.os != 'Windows'
+        run: npm test
+      - name: Run npm installer smoke test (Windows)
+        if: runner.os == 'Windows'
         # The installer calls powershell.exe. Prevent it from inheriting PowerShell 7's archive module.
-        shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+        shell: powershell
+        run: npm test
 
   dist-plan:
     runs-on: ubuntu-latest
