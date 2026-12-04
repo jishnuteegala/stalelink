@@ -233,11 +233,32 @@ impl HttpChecker {
             SiblingProbe::NoBody | SiblingProbe::Inconclusive => None,
         }
     }
-    async fn heuristic(&self, response: RawResponse) -> Option<Verdict> {
+    async fn soft_404(&self, response: &RawResponse) -> Option<Verdict> {
+        // A bare site root that stays at a bare root and matches a random path
+        // is a single-page app shell or a catch-all site, not a missing page.
+        let is_bare_root = |url: &Url| url.path() == "/" && url.query().is_none();
+        if !(is_bare_root(&response.origin) && is_bare_root(&response.url))
+            && let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
+            && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
+        {
+            return Some(verdict(
+                Reason::Soft404,
+                "sibling-similarity".into(),
+                format!(
+                    "{} ({:.2})",
+                    sibling,
+                    similarity(&response.body, &sibling_body)
+                ),
+            ));
+        }
+        None
+    }
+
+    async fn heuristic(&self, response: &RawResponse) -> Option<Verdict> {
         if !response.terminated {
             return None;
         }
-        if login_wall(&response) {
+        if login_wall(response) {
             return Some(verdict(
                 Reason::LoginWall,
                 "redirect-chain".into(),
@@ -302,24 +323,7 @@ impl HttpChecker {
                 upgrade.to_string(),
             ));
         }
-        // A bare site root that stays at a bare root and matches a random path
-        // is a single-page app shell or a catch-all site, not a missing page.
-        let is_bare_root = |url: &Url| url.path() == "/" && url.query().is_none();
-        if !(is_bare_root(&response.origin) && is_bare_root(&response.url))
-            && let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
-            && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
-        {
-            return Some(verdict(
-                Reason::Soft404,
-                "sibling-similarity".into(),
-                format!(
-                    "{} ({:.2})",
-                    sibling,
-                    similarity(&response.body, &sibling_body)
-                ),
-            ));
-        }
-        None
+        self.soft_404(response).await
     }
 }
 impl Checker for HttpChecker {
@@ -347,10 +351,11 @@ impl Checker for HttpChecker {
                     self.raw_get(url).await
                 };
             match response {
-                Ok(response) => match self.heuristic(response).await {
+                Ok(response) => match self.heuristic(&response).await {
                     Some(verdict)
                         if head_missing
-                            && matches!(verdict.reason, Reason::Soft404 | Reason::LoginWall) =>
+                            && (matches!(verdict.reason, Reason::Soft404 | Reason::LoginWall)
+                                || self.soft_404(&response).await.is_some()) =>
                     {
                         finding
                     }
@@ -1162,6 +1167,27 @@ mod tests {
         mount_method(
             &server,
             "GET",
+            "/moved-soft404",
+            redirect(301, "/error-page"),
+        )
+        .await;
+        mount_method(
+            &server,
+            "GET",
+            "/error-page",
+            ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path_regex("/stalelink-probe-.*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+            )
+            .mount(&server)
+            .await;
+        mount_method(
+            &server,
+            "GET",
             "/slow",
             ResponseTemplate::new(200).set_delay(Duration::from_secs(5)),
         )
@@ -1170,7 +1196,7 @@ mod tests {
         let moved = check_route(&server, "/moved").await.unwrap();
         assert_eq!(moved.reason, Reason::PermanentRedirect);
         assert_eq!(moved.evidence[0].detail, format!("{}/answer", server.uri()));
-        for route in ["/busy", "/gated", "/slow"] {
+        for route in ["/busy", "/gated", "/moved-soft404", "/slow"] {
             let verdict = check_route(&server, route).await.unwrap();
             assert_eq!(verdict.reason, Reason::HttpStatus(404), "{route}");
         }
@@ -1368,7 +1394,7 @@ mod tests {
         for route in ["/loop", "/missing", "/invalid", "/one"] {
             let checker = checker().await;
             let response = checker.raw_get(link(&server, route)).await.unwrap();
-            assert!(checker.heuristic(response).await.is_none());
+            assert!(checker.heuristic(&response).await.is_none());
         }
     }
 
