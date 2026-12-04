@@ -302,9 +302,9 @@ impl HttpChecker {
                 upgrade.to_string(),
             ));
         }
-        // A site root that matches a random path is a single-page app shell or
-        // a catch-all site, not a missing page.
-        if response.origin.path() != "/"
+        // A bare site root that matches a random path is a single-page app
+        // shell or a catch-all site, not a missing page.
+        if (response.origin.path() != "/" || response.origin.query().is_some())
             && let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
             && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
         {
@@ -345,7 +345,15 @@ impl Checker for HttpChecker {
                 } else {
                     self.raw_get(url).await
                 };
-            self.heuristic(response.ok()?).await
+            match response {
+                Ok(response) => match self.heuristic(response).await {
+                    None => None,
+                    Some(_) if head_missing => finding,
+                    verdict => verdict,
+                },
+                Err(_) if head_missing => finding,
+                Err(_) => None,
+            }
         })
     }
 }
@@ -744,10 +752,13 @@ mod tests {
             .mount(&server)
             .await;
         assert!(check_route(&server, "/").await.is_none());
-        assert_eq!(
-            check_route(&server, "/settings").await.unwrap().reason,
-            Reason::Soft404
-        );
+        for route in ["/?p=123", "/settings"] {
+            assert_eq!(
+                check_route(&server, route).await.unwrap().reason,
+                Reason::Soft404,
+                "{route}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1126,6 +1137,8 @@ mod tests {
             .await;
         mount_method(&server, "GET", "/answer", ResponseTemplate::new(200)).await;
         mount_method(&server, "GET", "/busy", ResponseTemplate::new(503)).await;
+        mount_method(&server, "GET", "/login", ResponseTemplate::new(200)).await;
+        mount_method(&server, "GET", "/gated", redirect(302, "/login")).await;
         mount_method(
             &server,
             "GET",
@@ -1134,10 +1147,33 @@ mod tests {
         )
         .await;
         assert!(check_route(&server, "/answer").await.is_none());
-        for route in ["/busy", "/slow"] {
+        for route in ["/busy", "/gated", "/slow"] {
             let verdict = check_route(&server, route).await.unwrap();
             assert_eq!(verdict.reason, Reason::HttpStatus(404), "{route}");
         }
+
+        // A GET 200 whose body stream fails must also preserve the HEAD 404.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let raw = tokio::spawn(async move {
+            for response in [
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .as_slice(),
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi".as_slice(),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response).await;
+            }
+        });
+        let verdict = checker()
+            .await
+            .check(format!("http://{addr}/truncated").parse().unwrap())
+            .await
+            .unwrap();
+        raw.await.unwrap();
+        assert_eq!(verdict.reason, Reason::HttpStatus(404));
     }
 
     #[tokio::test]

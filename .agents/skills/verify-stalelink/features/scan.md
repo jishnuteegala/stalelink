@@ -87,7 +87,8 @@ Preconditions:
 - A HEAD 403/404/405/501 is rechecked with GET, so one 404 costs two
   requests; after HEAD 404, only a clean GET clears it, and a GET failure
   keeps the 404.
-- The soft-404 sibling probe never runs for a site root (`/`), but deep
+- The soft-404 sibling probe never runs for a bare site root (`/` without a
+  query), but query-selected roots (`/?p=123`) and deep
   links into a single-page app that serves one shell for every route
   still read as `Soft404`.
 - `stalelink.toml` discovery for `scan`/`fix` walks up from the first scan
