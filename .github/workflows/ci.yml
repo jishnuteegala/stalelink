@@ -45,6 +45,8 @@ jobs:
         with:
           tool: cargo-dist@0.32.0
       - run: npm test
+        # The installer calls powershell.exe. Prevent it from inheriting PowerShell 7's archive module.
+        shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
 
   dist-plan:
     runs-on: ubuntu-latest
