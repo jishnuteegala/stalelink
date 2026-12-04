@@ -350,19 +350,32 @@ impl Extractor for MarkdownExtractor {
         // Bare URLs in prose are not link events; linkify them, but skip any
         // that fall inside code or a parsed link, destination, or definition
         // so a single Markdown link is never counted twice.
+        suppressed.sort_unstable_by_key(|range| (range.start, range.end));
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(suppressed.len());
+        for range in suppressed {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
         let mut finder = LinkFinder::new();
         finder.kinds(&[LinkKind::Url]);
-        for found in finder
-            .links(text)
-            .filter(|found| is_bare_http(found.as_str()))
-        {
-            if suppressed
-                .iter()
-                .any(|range| range.start <= found.start() && found.start() < range.end)
-            {
+        let mut cursor = 0;
+        for found in finder.links(text) {
+            let start = found.start();
+            while cursor < merged.len() && merged[cursor].end <= start {
+                cursor += 1;
+            }
+            if cursor < merged.len() && merged[cursor].start <= start {
                 continue;
             }
-            links.push(link(doc, found.as_str(), found.start()..found.end()));
+            if !is_bare_http(found.as_str()) {
+                continue;
+            }
+            links.push(link(doc, found.as_str(), start..found.end()));
         }
         links.sort_by_key(|found| found.source.byte_span.as_ref().map(|span| span.start));
         links.dedup_by_key(|found| found.source.byte_span.clone());

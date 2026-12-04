@@ -302,9 +302,10 @@ impl HttpChecker {
                 upgrade.to_string(),
             ));
         }
-        // A bare site root that matches a random path is a single-page app
-        // shell or a catch-all site, not a missing page.
-        if (response.origin.path() != "/" || response.origin.query().is_some())
+        // A bare site root that stays at a bare root and matches a random path
+        // is a single-page app shell or a catch-all site, not a missing page.
+        let is_bare_root = |url: &Url| url.path() == "/" && url.query().is_none();
+        if !(is_bare_root(&response.origin) && is_bare_root(&response.url))
             && let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
             && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
         {
@@ -759,6 +760,20 @@ mod tests {
                 "{route}"
             );
         }
+
+        // A bare root that redirects to a deep soft-404 page is still flagged.
+        let redirected = MockServer::start().await;
+        mount(&redirected, "/", redirect(302, "/old-home")).await;
+        Mock::given(path_regex("/.+"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+            )
+            .mount(&redirected)
+            .await;
+        assert_eq!(
+            check_route(&redirected, "/").await.unwrap().reason,
+            Reason::Soft404
+        );
     }
 
     #[tokio::test]
