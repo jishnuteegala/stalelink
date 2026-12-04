@@ -348,8 +348,12 @@ impl Checker for HttpChecker {
                 };
             match response {
                 Ok(response) => match self.heuristic(response).await {
-                    None => None,
-                    Some(_) if head_missing => finding,
+                    Some(verdict)
+                        if head_missing
+                            && matches!(verdict.reason, Reason::Soft404 | Reason::LoginWall) =>
+                    {
+                        finding
+                    }
                     verdict => verdict,
                 },
                 Err(_) if head_missing => finding,
@@ -1154,6 +1158,7 @@ mod tests {
         mount_method(&server, "GET", "/busy", ResponseTemplate::new(503)).await;
         mount_method(&server, "GET", "/login", ResponseTemplate::new(200)).await;
         mount_method(&server, "GET", "/gated", redirect(302, "/login")).await;
+        mount_method(&server, "GET", "/moved", redirect(301, "/answer")).await;
         mount_method(
             &server,
             "GET",
@@ -1162,6 +1167,9 @@ mod tests {
         )
         .await;
         assert!(check_route(&server, "/answer").await.is_none());
+        let moved = check_route(&server, "/moved").await.unwrap();
+        assert_eq!(moved.reason, Reason::PermanentRedirect);
+        assert_eq!(moved.evidence[0].detail, format!("{}/answer", server.uri()));
         for route in ["/busy", "/gated", "/slow"] {
             let verdict = check_route(&server, route).await.unwrap();
             assert_eq!(verdict.reason, Reason::HttpStatus(404), "{route}");

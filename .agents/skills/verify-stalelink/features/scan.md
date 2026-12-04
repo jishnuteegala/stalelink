@@ -85,8 +85,9 @@ Preconditions:
   `<a href="http://intranet/x">` there is dropped and URLs in an HTML
   `<pre>` are still found.
 - A HEAD 403/404/405/501 is rechecked with GET, so one 404 costs two
-  requests; after HEAD 404, only a clean GET clears it, and a GET failure
-  keeps the 404.
+  requests; after HEAD 404, a live GET clears it or reports reachable-page
+  findings like `PermanentRedirect`, while a GET failure, `Soft404`, or
+  `LoginWall` keeps the 404.
 - The soft-404 sibling probe never runs for a bare site root (`/` without a
   query), but query-selected roots (`/?p=123`) and deep
   links into a single-page app that serves one shell for every route
