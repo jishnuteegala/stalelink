@@ -178,12 +178,17 @@ pub fn resolve(scan_path: &Path) -> Result<Settings, String> {
         figment = figment.merge(Toml::file(path));
     }
     let mut settings: Settings = figment.extract().map_err(|error| error.to_string())?;
-    validate(&settings)?;
+    let configured_auth = settings.auth.auth.clone();
     // Authentication reads browser cookies, so repository configuration cannot
     // raise that privilege boundary; only the CLI or environment may opt in.
     settings.auth.auth = default_auth();
     apply_env(&mut settings)?;
     validate(&settings)?;
+    if std::env::var_os("STALELINK_AUTH_AUTH").is_none()
+        && !matches!(configured_auth.as_str(), "off" | "cookies" | "browser")
+    {
+        return Err(format!("invalid auth.auth value: {configured_auth}"));
+    }
     Ok(settings)
 }
 

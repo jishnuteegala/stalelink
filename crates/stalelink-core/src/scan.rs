@@ -271,6 +271,7 @@ fn validate_local_link(link: &FoundLink, scan_paths: &[PathBuf]) -> Option<(Reas
             format!("resolved path does not exist: {}", target.display()),
         ));
     }
+    let linked_target = target.clone();
     let Ok(target) = target.canonicalize() else {
         return Some((
             Reason::LocalMissing,
@@ -306,7 +307,7 @@ fn validate_local_link(link: &FoundLink, scan_paths: &[PathBuf]) -> Option<(Reas
             ),
         ));
     }
-    if anchor_exists(&target, &anchor) {
+    if anchor_exists(&linked_target, &target, &anchor) {
         None
     } else {
         Some((
@@ -356,13 +357,16 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-fn anchor_exists(path: &Path, anchor: &str) -> bool {
+fn anchor_exists(link_path: &Path, path: &Path, anchor: &str) -> bool {
     const MAX_ANCHOR_FILE_BYTES: u64 = 2 * 1024 * 1024;
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return false;
     };
     if !metadata.file_type().is_file() {
         return false;
+    }
+    if metadata.len() > MAX_ANCHOR_FILE_BYTES {
+        return true;
     }
     let Ok(file) = std::fs::File::open(path) else {
         return false;
@@ -378,7 +382,7 @@ fn anchor_exists(path: &Path, anchor: &str) -> bool {
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return false;
     };
-    match detect_format(path, &bytes) {
+    match detect_format(link_path, &bytes) {
         Some(DocFormat::Markdown) => markdown_anchors(text)
             .iter()
             .any(|candidate| candidate == anchor),
