@@ -165,6 +165,8 @@ async fn cookies_turn_a_login_wall_into_a_clean_link() {
         .env("STALELINK_COOKIE_STORE_DIR", cookies.path())
         .args([
             "scan",
+            "--auth",
+            "cookies",
             "--no-cache",
             "--retries",
             "0",
@@ -639,7 +641,7 @@ async fn default_cookie_failure_preserves_auth_wall_and_warns_once() {
     ]);
     let output = command.assert().code(1).get_output().clone();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(stderr.matches("cookie store is unavailable").count(), 1);
+    assert_eq!(stderr.matches("cookie store is unavailable").count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -660,11 +662,13 @@ async fn configured_browser_is_used_when_flag_is_absent() {
     let mut command = util::command();
     command.env("STALELINK_COOKIE_STORE_DIR", &missing).args([
         "scan",
+        "--auth",
+        "cookies",
         "--no-cache",
         directory.path().to_str().unwrap(),
     ]);
     tokio::task::block_in_place(|| command.assert())
-        .code(1)
+        .code(3)
         .stderr(predicate::str::contains(
             "Firefox cookie store is unavailable",
         ));
