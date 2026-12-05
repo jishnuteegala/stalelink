@@ -28,12 +28,26 @@ pub fn fixed_copy_path(path: &Path) -> PathBuf {
     }
 }
 
+fn write_new_bytes(path: &Path, bytes: &[u8], exists: &str, action: &str) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(exists.into());
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|error| format!("{action}: {error}"))
+}
+
 /// Write `bytes` to a new `path`, refusing to overwrite an existing file.
 pub fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if path.exists() {
-        return Err("refusing to overwrite existing fixed copy".into());
-    }
-    fs::write(path, bytes).map_err(|error| format!("writing copy: {error}"))
+    write_new_bytes(
+        path,
+        bytes,
+        "refusing to overwrite existing fixed copy",
+        "writing copy",
+    )
 }
 
 /// Atomically replace `path` with `fixed`, preserving permissions, optionally
@@ -47,15 +61,16 @@ pub fn write_in_place(
     verify: impl FnOnce(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     if backup {
-        fs::write(
-            path.with_extension(format!(
+        write_new_bytes(
+            &path.with_extension(format!(
                 "{}bak",
                 path.extension()
                     .map_or_else(String::new, |ext| format!("{}.", ext.to_string_lossy()))
             )),
             original,
-        )
-        .map_err(|error| format!("writing backup: {error}"))?;
+            "refusing to overwrite existing backup",
+            "writing backup",
+        )?;
     }
     let metadata = fs::metadata(path).map_err(|error| format!("reading metadata: {error}"))?;
     let original_permissions = metadata.permissions();
@@ -296,6 +311,27 @@ mod tests {
             "refusing to overwrite existing fixed copy"
         );
         assert_eq!(fs::read(&path).unwrap(), b"taken");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixed_copy_and_backup_refuse_symlink_destinations() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let victim = directory.path().join("victim.txt");
+        fs::write(&victim, b"victim").unwrap();
+        let copy = directory.path().join("report.fixed.md");
+        symlink(&victim, &copy).unwrap();
+        assert!(write_new_file(&copy, b"new").is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+
+        let source = directory.path().join("report.md");
+        fs::write(&source, b"original").unwrap();
+        let backup = directory.path().join("report.md.bak");
+        symlink(&victim, &backup).unwrap();
+        assert!(write_in_place(&source, b"original", b"fixed", true, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
     }
 
     #[test]
