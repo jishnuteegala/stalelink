@@ -85,7 +85,7 @@ pub async fn scan(
         local_unique = local_links.len();
         for (_, occurrences) in local_links {
             local_checked += 1;
-            if let Some(verdict) = local_verdict(&occurrences[0]) {
+            if let Some(verdict) = local_verdict(&occurrences[0], &input.paths) {
                 findings.extend(occurrences.into_iter().map(|link| Finding {
                     url: link.url,
                     resolved_url: None,
@@ -173,7 +173,7 @@ fn is_local_or_contact(url: &str) -> bool {
     contact_scheme(url).is_some() || url.starts_with('#') || Url::parse(url).is_err()
 }
 
-fn local_verdict(link: &FoundLink) -> Option<Verdict> {
+fn local_verdict(link: &FoundLink, scan_paths: &[PathBuf]) -> Option<Verdict> {
     let (reason, detail) = match contact_scheme(&link.url) {
         Some(("mailto", address)) => validate_mailto(address)
             .err()
@@ -181,7 +181,7 @@ fn local_verdict(link: &FoundLink) -> Option<Verdict> {
         Some(("tel", number)) => validate_tel(number)
             .err()
             .map(|detail| (Reason::SyntaxInvalid, detail))?,
-        _ => validate_local_link(link)?,
+        _ => validate_local_link(link, scan_paths)?,
     };
     Some(Verdict {
         confidence: reason.confidence(),
@@ -232,7 +232,7 @@ fn validate_tel(number: &str) -> Result<(), String> {
         .ok_or_else(|| "tel number may contain only digits, +, -, parentheses, and spaces".into())
 }
 
-fn validate_local_link(link: &FoundLink) -> Option<(Reason, String)> {
+fn validate_local_link(link: &FoundLink, scan_paths: &[PathBuf]) -> Option<(Reason, String)> {
     let (path_and_query, raw_anchor) = link
         .url
         .split_once('#')
@@ -270,6 +270,31 @@ fn validate_local_link(link: &FoundLink) -> Option<(Reason, String)> {
             Reason::LocalMissing,
             format!("resolved path does not exist: {}", target.display()),
         ));
+    }
+    let Ok(target) = target.canonicalize() else {
+        return Some((
+            Reason::LocalMissing,
+            format!(
+                "resolved path cannot be canonicalized: {}",
+                target.display()
+            ),
+        ));
+    };
+    let in_scope = scan_paths.iter().any(|scan_path| {
+        let root = scan_path
+            .canonicalize()
+            .unwrap_or_else(|_| scan_path.clone());
+        let root = if root.is_dir() {
+            root
+        } else {
+            root.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        };
+        target.starts_with(root)
+    });
+    if !in_scope {
+        return None;
     }
     let anchor = anchor?;
     if target.is_dir() {
@@ -332,9 +357,24 @@ fn hex(byte: u8) -> Option<u8> {
 }
 
 fn anchor_exists(path: &Path, anchor: &str) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
+    const MAX_ANCHOR_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return false;
     };
+    if !metadata.file_type().is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_ANCHOR_FILE_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return false;
     };
@@ -720,6 +760,27 @@ mod tests {
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].url, "absent.md");
         assert_eq!(report.findings[0].verdict.reason, Reason::LocalMissing);
+    }
+
+    #[tokio::test]
+    async fn existing_local_targets_outside_the_scan_root_are_unchecked() {
+        let directory = tempfile::tempdir().unwrap();
+        let scan_root = directory.path().join("scan");
+        std::fs::create_dir(&scan_root).unwrap();
+        std::fs::write(directory.path().join("outside.md"), "# Outside\n").unwrap();
+        std::fs::write(
+            scan_root.join("source.md"),
+            "[outside](../outside.md#missing)\n",
+        )
+        .unwrap();
+        let report = scan(
+            input(&scan_root),
+            &Fake(Arc::new(AtomicUsize::new(0))),
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.findings.len(), 0);
     }
 
     #[tokio::test]

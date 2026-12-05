@@ -152,7 +152,7 @@ fn default_ttl() -> Duration {
     Duration::from_secs(24 * 60 * 60)
 }
 fn default_auth() -> String {
-    "cookies".into()
+    "off".into()
 }
 fn default_browser() -> String {
     "auto".into()
@@ -178,6 +178,10 @@ pub fn resolve(scan_path: &Path) -> Result<Settings, String> {
         figment = figment.merge(Toml::file(path));
     }
     let mut settings: Settings = figment.extract().map_err(|error| error.to_string())?;
+    validate(&settings)?;
+    // Authentication reads browser cookies, so repository configuration cannot
+    // raise that privilege boundary; only the CLI or environment may opt in.
+    settings.auth.auth = default_auth();
     apply_env(&mut settings)?;
     validate(&settings)?;
     Ok(settings)
@@ -420,5 +424,17 @@ mod tests {
         fs::write(&file, "").unwrap();
         assert_eq!(resolve(&file).unwrap().network.retries, 3);
         assert_eq!(resolve(&first).unwrap().network.retries, 3);
+    }
+
+    #[test]
+    fn auth_defaults_off_and_repository_config_cannot_enable_it() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(resolve(directory.path()).unwrap().auth.auth, "off");
+        fs::write(
+            directory.path().join("stalelink.toml"),
+            "[auth]\nauth = \"cookies\"\n",
+        )
+        .unwrap();
+        assert_eq!(resolve(directory.path()).unwrap().auth.auth, "off");
     }
 }
