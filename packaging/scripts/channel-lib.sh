@@ -68,6 +68,17 @@ fs.writeFileSync(output, `${JSON.stringify({
 NODE
 }
 
+# Scoop reads manifests only from the bucket repository's bucket/ directory;
+# earlier releases wrote stalelink.json at the repository root, so remove it.
+update_scoop_bucket() {
+  local repo=$1 version=$2
+  shift 2
+  mkdir -p "$repo/bucket"
+  render_scoop_manifest "$repo/bucket/stalelink.json" "$version" "$@"
+  git -C "$repo" rm --quiet --ignore-unmatch -- stalelink.json
+  commit_channel_update "$repo" "stalelink $version" bucket/stalelink.json
+}
+
 render_pkgbuild() {
   local template=$1 output=$2 version=$3 sha256=$4
   sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sha256/g" "$template" > "$output"
