@@ -24,6 +24,6 @@ while IFS= read -r uses; do
     printf 'missing %s\n' "$uses" >&2
     status=1
   fi
-done < <(git -C "$root" ls-files '.github/workflows/*.yml' | xargs rg --no-filename -o 'uses:\s*[^[:space:]]+' | sed -E 's/^uses:[[:space:]]*//')
+done < <(git -C "$root" grep -h -o -E 'uses:[[:space:]]*[^[:space:]]+' -- '.github/workflows/*.yml' | sed -E 's/^uses:[[:space:]]*//')
 
 exit "$status"
