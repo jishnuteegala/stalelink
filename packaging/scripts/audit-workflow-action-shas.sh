@@ -6,6 +6,12 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 status=0
 
+uses_list=$(git -C "$root" grep -h -o -E 'uses:[[:space:]]*[^[:space:]]+' -- '.github/workflows/*.yml' | sed -E 's/^uses:[[:space:]]*//' || true)
+if [[ -z $uses_list ]]; then
+  printf 'no workflow action references found\n' >&2
+  exit 1
+fi
+
 while IFS= read -r uses; do
   action=${uses#*@}
   reference=${uses%@*}
@@ -24,6 +30,6 @@ while IFS= read -r uses; do
     printf 'missing %s\n' "$uses" >&2
     status=1
   fi
-done < <(git -C "$root" grep -h -o -E 'uses:[[:space:]]*[^[:space:]]+' -- '.github/workflows/*.yml' | sed -E 's/^uses:[[:space:]]*//')
+done <<< "$uses_list"
 
 exit "$status"
