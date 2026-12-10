@@ -233,11 +233,32 @@ impl HttpChecker {
             SiblingProbe::NoBody | SiblingProbe::Inconclusive => None,
         }
     }
-    async fn heuristic(&self, response: RawResponse) -> Option<Verdict> {
+    async fn soft_404(&self, response: &RawResponse) -> Option<Verdict> {
+        // A bare site root that stays at a bare root and matches a random path
+        // is a single-page app shell or a catch-all site, not a missing page.
+        let is_bare_root = |url: &Url| url.path() == "/" && url.query().is_none();
+        if !(is_bare_root(&response.origin) && is_bare_root(&response.url))
+            && let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
+            && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
+        {
+            return Some(verdict(
+                Reason::Soft404,
+                "sibling-similarity".into(),
+                format!(
+                    "{} ({:.2})",
+                    sibling,
+                    similarity(&response.body, &sibling_body)
+                ),
+            ));
+        }
+        None
+    }
+
+    async fn heuristic(&self, response: &RawResponse) -> Option<Verdict> {
         if !response.terminated {
             return None;
         }
-        if login_wall(&response) {
+        if login_wall(response) {
             return Some(verdict(
                 Reason::LoginWall,
                 "redirect-chain".into(),
@@ -302,20 +323,7 @@ impl HttpChecker {
                 upgrade.to_string(),
             ));
         }
-        if let Some((sibling, sibling_body)) = self.sibling(&response.origin).await
-            && similarity(&response.body, &sibling_body) >= SOFT_404_SIMILARITY
-        {
-            return Some(verdict(
-                Reason::Soft404,
-                "sibling-similarity".into(),
-                format!(
-                    "{} ({:.2})",
-                    sibling,
-                    similarity(&response.body, &sibling_body)
-                ),
-            ));
-        }
-        None
+        self.soft_404(response).await
     }
 }
 impl Checker for HttpChecker {
@@ -324,25 +332,38 @@ impl Checker for HttpChecker {
             let finding = outcome(self.status(reqwest::Method::HEAD, url.clone()).await);
             // Retry with GET when the server signals HEAD is unsupported or
             // disallowed: 403 Forbidden, 405 Method Not Allowed, 501 Not
-            // Implemented. A subsequent GET may well return 200.
-            let response = if matches!(
-                finding.as_ref().map(|verdict| &verdict.reason),
-                Some(Reason::HttpStatus(403 | 405 | 501))
-            ) {
-                let walk = match self.walk(reqwest::Method::GET, url).await {
-                    Ok(walk) => walk,
-                    Err(error) => return outcome(Err(error)),
+            // Implemented. A subsequent GET may well return 200. Some servers,
+            // support.google.com among them, also answer HEAD 404 for pages GET
+            // serves; that GET may only clear the 404, never weaken it.
+            let reason = finding.as_ref().map(|verdict| &verdict.reason);
+            let head_missing = matches!(reason, Some(Reason::HttpStatus(404)));
+            let response =
+                if head_missing || matches!(reason, Some(Reason::HttpStatus(403 | 405 | 501))) {
+                    let walk = match self.walk(reqwest::Method::GET, url).await {
+                        Ok(walk) if outcome(Ok(walk.status())).is_none() => walk,
+                        _ if head_missing => return finding,
+                        result => return outcome(result.map(|walk| walk.status())),
+                    };
+                    walk.read().await
+                } else if finding.is_some() {
+                    return finding;
+                } else {
+                    self.raw_get(url).await
                 };
-                if let Some(fallback) = outcome(Ok(walk.status())) {
-                    return Some(fallback);
-                }
-                walk.read().await
-            } else if finding.is_some() {
-                return finding;
-            } else {
-                self.raw_get(url).await
-            };
-            self.heuristic(response.ok()?).await
+            match response {
+                Ok(response) => match self.heuristic(&response).await {
+                    Some(verdict)
+                        if head_missing
+                            && (matches!(verdict.reason, Reason::Soft404 | Reason::LoginWall)
+                                || self.soft_404(&response).await.is_some()) =>
+                    {
+                        finding
+                    }
+                    verdict => verdict,
+                },
+                Err(_) if head_missing => finding,
+                Err(_) => None,
+            }
         })
     }
 }
@@ -734,6 +755,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn site_root_matching_every_path_is_not_a_soft_404() {
+        let server = MockServer::start().await;
+        Mock::given(path_regex(".*"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<div id=\"app\"></div>"))
+            .mount(&server)
+            .await;
+        assert!(check_route(&server, "/").await.is_none());
+        for route in ["/?p=123", "/settings"] {
+            assert_eq!(
+                check_route(&server, route).await.unwrap().reason,
+                Reason::Soft404,
+                "{route}"
+            );
+        }
+
+        // A bare root that redirects to a deep soft-404 page is still flagged.
+        let redirected = MockServer::start().await;
+        mount(&redirected, "/", redirect(302, "/old-home")).await;
+        Mock::given(path_regex("/.+"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+            )
+            .mount(&redirected)
+            .await;
+        assert_eq!(
+            check_route(&redirected, "/").await.unwrap().reason,
+            Reason::Soft404
+        );
+    }
+
+    #[tokio::test]
     async fn detects_soft_404_from_a_matching_sibling() {
         let server = MockServer::start().await;
         Mock::given(path_regex("/docs/stalelink-probe-.*"))
@@ -1101,6 +1153,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn head_404_is_cleared_but_never_weakened_by_get() {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        mount_method(&server, "GET", "/answer", ResponseTemplate::new(200)).await;
+        mount_method(&server, "GET", "/busy", ResponseTemplate::new(503)).await;
+        mount_method(&server, "GET", "/login", ResponseTemplate::new(200)).await;
+        mount_method(&server, "GET", "/gated", redirect(302, "/login")).await;
+        mount_method(&server, "GET", "/moved", redirect(301, "/answer")).await;
+        mount_method(
+            &server,
+            "GET",
+            "/moved-soft404",
+            redirect(301, "/error-page"),
+        )
+        .await;
+        mount_method(
+            &server,
+            "GET",
+            "/error-page",
+            ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path_regex("/stalelink-probe-.*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("Not found: choose another document"),
+            )
+            .mount(&server)
+            .await;
+        mount_method(
+            &server,
+            "GET",
+            "/slow",
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(5)),
+        )
+        .await;
+        assert!(check_route(&server, "/answer").await.is_none());
+        let moved = check_route(&server, "/moved").await.unwrap();
+        assert_eq!(moved.reason, Reason::PermanentRedirect);
+        assert_eq!(moved.evidence[0].detail, format!("{}/answer", server.uri()));
+        for route in ["/busy", "/gated", "/moved-soft404", "/slow"] {
+            let verdict = check_route(&server, route).await.unwrap();
+            assert_eq!(verdict.reason, Reason::HttpStatus(404), "{route}");
+        }
+
+        // A GET 200 whose body stream fails must also preserve the HEAD 404.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let raw = tokio::spawn(async move {
+            for response in [
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .as_slice(),
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi".as_slice(),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response).await;
+            }
+        });
+        let verdict = checker()
+            .await
+            .check(format!("http://{addr}/truncated").parse().unwrap())
+            .await
+            .unwrap();
+        raw.await.unwrap();
+        assert_eq!(verdict.reason, Reason::HttpStatus(404));
+    }
+
+    #[tokio::test]
     async fn get_fallback_failures_are_reported() {
         let server = MockServer::start().await;
         Mock::given(method("HEAD"))
@@ -1269,7 +1394,7 @@ mod tests {
         for route in ["/loop", "/missing", "/invalid", "/one"] {
             let checker = checker().await;
             let response = checker.raw_get(link(&server, route)).await.unwrap();
-            assert!(checker.heuristic(response).await.is_none());
+            assert!(checker.heuristic(&response).await.is_none());
         }
     }
 

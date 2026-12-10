@@ -85,7 +85,18 @@ pub fn walk(paths: &[PathBuf], options: &WalkOptions) -> Result<Vec<PathBuf>, St
         }
         let overrides = overrides.build().map_err(|e| e.to_string())?;
         let mut builder = WalkBuilder::new(path);
-        builder.hidden(false).overrides(overrides);
+        // `hidden(false)` would otherwise descend into VCS metadata, whose config
+        // and refs hold remote URLs that are not document links.
+        builder
+            .hidden(false)
+            .overrides(overrides)
+            .filter_entry(|entry| {
+                entry.depth() == 0
+                    || !matches!(
+                        entry.file_name().to_str(),
+                        Some(".git" | ".hg" | ".jj" | ".svn")
+                    )
+            });
         for entry in builder.build() {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -118,6 +129,28 @@ mod tests {
         assert_eq!(
             detect_format(Path::new("no-extension"), &bytes),
             Some(DocFormat::Docx)
+        );
+    }
+
+    #[test]
+    fn directory_walk_skips_vcs_metadata_but_not_other_hidden_files() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in [".git", ".hg", ".jj", ".svn", "docs"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+            std::fs::write(
+                root.path().join(dir).join("config"),
+                "https://example.test/x",
+            )
+            .unwrap();
+        }
+        std::fs::write(root.path().join(".notes"), "https://example.test/y").unwrap();
+        let files = walk(&[root.path().to_path_buf()], &WalkOptions::default()).unwrap();
+        assert_eq!(
+            files,
+            [
+                root.path().join(".notes"),
+                root.path().join("docs").join("config")
+            ]
         );
     }
 }

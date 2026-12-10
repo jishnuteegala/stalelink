@@ -165,6 +165,8 @@ async fn cookies_turn_a_login_wall_into_a_clean_link() {
         .env("STALELINK_COOKIE_STORE_DIR", cookies.path())
         .args([
             "scan",
+            "--auth",
+            "cookies",
             "--no-cache",
             "--retries",
             "0",
@@ -448,7 +450,8 @@ async fn cache_stats_record_a_repeat_scan_hit() {
         tokio::task::block_in_place(|| command.assert()).code(1);
         requests.push(server.received_requests().await.unwrap().len());
     }
-    assert_eq!(requests, [1, 1]);
+    // A 404 costs HEAD plus the GET fallback; the cached repeat costs nothing.
+    assert_eq!(requests, [2, 2]);
     let mut stats = util::command();
     stats
         .env("STALELINK_CACHE_DIR", cache.path())
@@ -638,7 +641,7 @@ async fn default_cookie_failure_preserves_auth_wall_and_warns_once() {
     ]);
     let output = command.assert().code(1).get_output().clone();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(stderr.matches("cookie store is unavailable").count(), 1);
+    assert_eq!(stderr.matches("cookie store is unavailable").count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -659,11 +662,13 @@ async fn configured_browser_is_used_when_flag_is_absent() {
     let mut command = util::command();
     command.env("STALELINK_COOKIE_STORE_DIR", &missing).args([
         "scan",
+        "--auth",
+        "cookies",
         "--no-cache",
         directory.path().to_str().unwrap(),
     ]);
     tokio::task::block_in_place(|| command.assert())
-        .code(1)
+        .code(3)
         .stderr(predicate::str::contains(
             "Firefox cookie store is unavailable",
         ));
@@ -865,7 +870,7 @@ async fn cache_failures_suppress_findings_and_exit_three() {
     tokio::task::block_in_place(|| command.assert())
         .code(3)
         .stdout("");
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -887,7 +892,7 @@ async fn malformed_cache_rows_are_misses_and_are_replaced() {
             directory.path().to_str().unwrap(),
         ]);
         tokio::task::block_in_place(|| command.assert()).code(1);
-        if server.received_requests().await.unwrap().len() == 1 {
+        if server.received_requests().await.unwrap().len() == 2 {
             let connection =
                 rusqlite::Connection::open(cache.path().join("verdicts.sqlite3")).unwrap();
             connection
@@ -903,7 +908,7 @@ async fn malformed_cache_rows_are_misses_and_are_replaced() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
     assert_eq!(misses, 2);
     assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
 }

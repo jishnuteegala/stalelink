@@ -165,6 +165,7 @@ struct Cookie {
     expires: Option<u64>,
     name: String,
     value: String,
+    same_site: i64,
 }
 
 pub fn snapshot(browser: Browser) -> Result<Vec<RookieCookie>, String> {
@@ -216,6 +217,7 @@ fn cookies(snapshot: Vec<RookieCookie>) -> Vec<Cookie> {
             expires: cookie.expires,
             name: cookie.name,
             value: cookie.value,
+            same_site: cookie.same_site,
         })
         .collect()
 }
@@ -326,10 +328,11 @@ impl CookieChecker {
         let Some(cookies) = self.cookies() else {
             return Attempt::Unavailable;
         };
+        let original_host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         let mut current = url;
         let mut redirects = Vec::new();
         for _ in 0..=MAX_REDIRECTS {
-            let header = cookie_header(cookies, &current);
+            let header = cookie_header(cookies, &current, !redirects.is_empty(), &original_host);
             let request = self.client.get(current.clone());
             let request = if header.is_empty() {
                 request
@@ -387,7 +390,7 @@ fn warn_cookie_once(reported: &AtomicBool, browser: Browser, cause: &str) {
     }
 }
 
-fn cookie_header(cookies: &[Cookie], url: &Url) -> String {
+fn cookie_header(cookies: &[Cookie], url: &Url, redirected: bool, original_host: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -396,7 +399,10 @@ fn cookie_header(cookies: &[Cookie], url: &Url) -> String {
     cookies
         .iter()
         .filter(|cookie| {
-            domain_matches(host, &cookie.domain, cookie.host_only)
+            host.eq_ignore_ascii_case(original_host)
+                && cookie.same_site != 2
+                && (!redirected || cookie.same_site != 1)
+                && domain_matches(host, &cookie.domain, cookie.host_only)
                 && path_matches(url.path(), &cookie.path)
                 && (!cookie.secure || url.scheme() == "https")
                 && cookie.expires.is_none_or(|expires| expires > now)
@@ -803,29 +809,76 @@ mod tests {
             expires: None,
             name: "s".into(),
             value: "v".into(),
+            same_site: 0,
         };
         assert_eq!(
             cookie_header(
                 std::slice::from_ref(&base),
-                &"https://example.test/private/a".parse().unwrap()
+                &"https://example.test/private/a".parse().unwrap(),
+                false,
+                "example.test"
             ),
             "s=v"
         );
         assert!(
             cookie_header(
                 std::slice::from_ref(&base),
-                &"http://example.test/private".parse().unwrap()
+                &"http://example.test/private".parse().unwrap(),
+                false,
+                "example.test"
             )
             .is_empty()
         );
         assert!(
             cookie_header(
                 std::slice::from_ref(&base),
-                &"https://evil-example.test/private".parse().unwrap()
+                &"https://evil-example.test/private".parse().unwrap(),
+                false,
+                "example.test"
             )
             .is_empty()
         );
-        assert!(cookie_header(&[base], &"https://example.test/public".parse().unwrap()).is_empty());
+        assert!(
+            cookie_header(
+                &[base],
+                &"https://example.test/public".parse().unwrap(),
+                false,
+                "example.test"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn redirects_do_not_carry_cookies_across_hosts_or_samesite_boundaries() {
+        let base = Cookie {
+            domain: "other.test".into(),
+            host_only: true,
+            path: "/".into(),
+            secure: false,
+            expires: None,
+            name: "session".into(),
+            value: "secret".into(),
+            same_site: 0,
+        };
+        let other: Url = "https://other.test/".parse().unwrap();
+        assert!(cookie_header(std::slice::from_ref(&base), &other, true, "first.test").is_empty());
+        let strict = Cookie {
+            domain: "first.test".into(),
+            same_site: 2,
+            ..base.clone()
+        };
+        let first: Url = "https://first.test/".parse().unwrap();
+        assert!(cookie_header(&[strict], &first, false, "first.test").is_empty());
+        let lax = Cookie {
+            same_site: 1,
+            ..base.clone()
+        };
+        assert_eq!(
+            cookie_header(std::slice::from_ref(&lax), &other, false, "other.test"),
+            "session=secret"
+        );
+        assert!(cookie_header(&[lax], &other, true, "other.test").is_empty());
     }
 
     #[test]
@@ -838,8 +891,17 @@ mod tests {
             expires: None,
             name: "session".into(),
             value: "secret".into(),
+            same_site: 0,
         };
-        assert!(cookie_header(&[cookie], &"https://sub.example.test/".parse().unwrap()).is_empty());
+        assert!(
+            cookie_header(
+                &[cookie],
+                &"https://sub.example.test/".parse().unwrap(),
+                false,
+                "sub.example.test"
+            )
+            .is_empty()
+        );
     }
 
     struct CleanDriver;
