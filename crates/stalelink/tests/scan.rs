@@ -308,20 +308,20 @@ fn bad_exclude_url_regex_is_usage_error_even_with_missing_path() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timeout_reports_likely_dead() {
-    let server = MockServer::start().await;
-    Mock::given(path("/slow"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
-        .mount(&server)
-        .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    let hanging = tokio::spawn(async move {
+        let mut connections = Vec::new();
+        while let Ok((connection, _)) = listener.accept().await {
+            connections.push(connection);
+        }
+    });
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("note.txt"),
-        format!("{}/slow\n", server.uri()),
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("note.txt"), format!("{}/slow\n", uri)).unwrap();
     scan(dir.path(), &["--timeout", "1"])
         .code(1)
         .stdout(predicate::str::contains("LIKELY-DEAD"));
+    hanging.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -508,60 +508,66 @@ async fn refresh_replaces_a_cached_clean_verdict() {
 #[tokio::test(flavor = "multi_thread")]
 async fn flags_override_environment_toml_and_defaults() {
     let server = MockServer::start().await;
-    Mock::given(path("/slow"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+    Mock::given(path("/agent"))
+        .and(wiremock::matchers::header("user-agent", "flag-agent"))
+        .respond_with(ResponseTemplate::new(200))
         .mount(&server)
         .await;
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("stalelink.toml"),
-        "[network]\ntimeout = \"3s\"\nretries = 0\n",
+        "[network]\nuser-agent = \"toml-agent\"\n",
     )
     .unwrap();
     std::fs::write(
         directory.path().join("note.txt"),
-        format!("{}/slow\n", server.uri()),
+        format!("{}/agent\n", server.uri()),
     )
     .unwrap();
     let mut command = util::command();
-    command.env("STALELINK_NETWORK_TIMEOUT", "2s").args([
-        "scan",
-        "--timeout",
-        "1",
-        directory.path().to_str().unwrap(),
-    ]);
-    tokio::task::block_in_place(|| command.assert())
-        .code(1)
-        .stdout(predicate::str::contains("LIKELY-DEAD"));
+    command
+        .env("STALELINK_NETWORK_USER_AGENT", "env-agent")
+        .args([
+            "scan",
+            "--no-cache",
+            "--user-agent",
+            "flag-agent",
+            directory.path().to_str().unwrap(),
+        ]);
+    tokio::task::block_in_place(|| command.assert()).success();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn discovery_uses_first_path_and_stdin_path_before_config_resolution() {
     let server = MockServer::start().await;
-    Mock::given(path("/slow"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+    Mock::given(path("/agent"))
+        .and(wiremock::matchers::header("user-agent", "valid-agent"))
+        .respond_with(ResponseTemplate::new(200))
         .mount(&server)
         .await;
     let root = tempfile::tempdir().unwrap();
-    let fast = root.path().join("fast");
-    let slow = root.path().join("slow");
-    std::fs::create_dir(&fast).unwrap();
-    std::fs::create_dir(&slow).unwrap();
+    let valid = root.path().join("valid");
+    let invalid = root.path().join("invalid");
+    std::fs::create_dir(&valid).unwrap();
+    std::fs::create_dir(&invalid).unwrap();
     std::fs::write(
-        fast.join("stalelink.toml"),
-        "[network]\ntimeout = \"1s\"\nretries = 0\n",
+        valid.join("stalelink.toml"),
+        "[network]\nuser-agent = \"valid-agent\"\n",
     )
     .unwrap();
     std::fs::write(
-        slow.join("stalelink.toml"),
-        "[network]\ntimeout = \"3s\"\nretries = 0\n",
+        invalid.join("stalelink.toml"),
+        "[network]\nuser-agent = \"invalid-agent\"\n",
     )
     .unwrap();
-    let fast_file = fast.join("note.txt");
-    let slow_file = slow.join("note.txt");
-    std::fs::write(&fast_file, format!("{}/slow", server.uri())).unwrap();
-    std::fs::write(&slow_file, format!("{}/slow", server.uri())).unwrap();
-    for (first, second, expected) in [(&fast_file, &slow_file, 1), (&slow_file, &fast_file, 0)] {
+    let valid_file = valid.join("note.txt");
+    let invalid_file = invalid.join("note.txt");
+    std::fs::write(&valid_file, format!("{}/agent", server.uri())).unwrap();
+    std::fs::write(&invalid_file, format!("{}/agent", server.uri())).unwrap();
+    for (first, second, expected) in [
+        (&valid_file, &invalid_file, 0),
+        (&invalid_file, &valid_file, 1),
+    ] {
         let mut command = util::command();
         command.args([
             "scan",
@@ -574,8 +580,8 @@ async fn discovery_uses_first_path_and_stdin_path_before_config_resolution() {
     let mut command = util::command();
     command
         .args(["scan", "--no-cache", "--stdin"])
-        .write_stdin(format!("{}\n", fast_file.display()));
-    tokio::task::block_in_place(|| command.assert()).code(1);
+        .write_stdin(format!("{}\n", valid_file.display()));
+    tokio::task::block_in_place(|| command.assert()).success();
 }
 
 #[tokio::test(flavor = "multi_thread")]
