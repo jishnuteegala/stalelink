@@ -6,7 +6,10 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 status=0
 
-uses_list=$(git -C "$root" grep -h -o -E 'uses:[[:space:]]*[^[:space:]]+' -- '.github/workflows/*.yml' | sed -E 's/^uses:[[:space:]]*//' || true)
+if ! uses_list=$(git -C "$root" grep -h -o -E 'uses:[[:space:]]*[^[:space:]]+' -- '.github/workflows/*.yml' | sed -E 's/^uses:[[:space:]]*//'); then
+  printf 'failed to extract workflow action references\n' >&2
+  exit 1
+fi
 if [[ -z $uses_list ]]; then
   printf 'no workflow action references found\n' >&2
   exit 1
