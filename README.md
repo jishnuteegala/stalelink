@@ -99,7 +99,7 @@ Common errors are actionable:
 - `warning: ... cookie store is unavailable`: close the browser or choose another supported browser; on Windows, an elevated prompt may be needed for app-bound Chrome cookies.
 - `warning: browser tier is unavailable`: install a `live-browser` build or use `--auth cookies`.
 
-`--auth off` uses only HTTP. The default cookie tier reads the selected browser cookie store only when an authentication-wall check escalates. `--auth browser` enables the opt-in real-browser tier when built with `live-browser`; it uses a dedicated profile or `--cdp-url`, never the default live profile.
+`--auth off` uses only HTTP and is the default. `--auth cookies` opts in to reading the selected browser cookie store when an authentication-wall check escalates; cookies are pinned to the original host and are not carried across redirects. `--auth browser` enables the opt-in real-browser tier when built with `live-browser`; it uses a dedicated profile or `--cdp-url`, never the default live profile. `stalelink.toml` cannot raise the authentication tier; use the CLI flag or environment variable.
 
 ## Fix links
 

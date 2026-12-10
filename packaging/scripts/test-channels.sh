@@ -19,8 +19,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 x64=stalelink-x86_64-pc-windows-msvc.zip
 arm64=stalelink-aarch64-pc-windows-msvc.zip
-render_scoop_manifest "$tmp/stalelink.json" 0.1.0 "https://example.test/$x64" "$(require_release_checksum "$checksum_fixture" "$x64")" "https://example.test/$arm64" "$(require_release_checksum "$checksum_fixture" "$arm64")"
-node "$root/packaging/scripts/validate-scoop-manifest.js" "$tmp/stalelink.json"
 render_pkgbuild "$root/packaging/aur/PKGBUILD.template" "$tmp/PKGBUILD" 0.1.0 "$(require_release_checksum "$checksum_fixture" stalelink-x86_64-unknown-linux-gnu.tar.xz)"
 bash -n "$tmp/PKGBUILD"
 node "$root/packaging/scripts/package-chocolatey.test.mjs"
@@ -77,3 +75,17 @@ test "$(git -C "$channel" rev-list --count HEAD)" = 1
 printf '2\n' > "$channel/manifest"
 publish 'stalelink 2' >/dev/null
 test "$(git -C "$channel" log --format=%s | tr '\n' ,)" = 'stalelink 2,stalelink 1,'
+
+bucket="$tmp/bucket"
+git init -q "$bucket"
+printf '{}\n' > "$bucket/stalelink.json"
+commit_channel_update "$bucket" legacy stalelink.json >/dev/null
+scoop_urls=("https://example.test/$x64" "$(require_release_checksum "$checksum_fixture" "$x64")" "https://example.test/$arm64" "$(require_release_checksum "$checksum_fixture" "$arm64")")
+update_scoop_bucket "$bucket" 0.1.0 "${scoop_urls[@]}" >/dev/null
+test "$(git -C "$bucket" ls-tree -r --name-only HEAD)" = bucket/stalelink.json
+test -z "$(git -C "$bucket" status --porcelain)"
+node "$root/packaging/scripts/validate-scoop-manifest.js" "$bucket/bucket/stalelink.json"
+update_scoop_bucket "$bucket" 0.1.0 "${scoop_urls[@]}"
+test "$(git -C "$bucket" rev-list --count HEAD)" = 2
+grep -Fq 'update_scoop_bucket bucket ' "$root/.github/workflows/publish-scoop.yml"
+expect_fail grep -Fq 'render_scoop_manifest ' "$root/.github/workflows/publish-scoop.yml"
