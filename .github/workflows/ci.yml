@@ -82,6 +82,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Parse workflow and package YAML
         run: ruby -ryaml -e 'ARGV.each { |path| YAML.load_file(path) }' $(git ls-files '*.yml' '*.yaml')
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install packaging test dependencies
+        run: corepack pnpm@12.3.4 install --frozen-lockfile --ignore-scripts
       - name: Validate distribution templates
         run: |
           set -euo pipefail

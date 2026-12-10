@@ -30,6 +30,19 @@ expect_fail() {
   fi
 }
 
+require_wiring() {
+  local needle=$1 workflow=$2 message=$3
+  grep -Fq "$needle" "$workflow" || { printf '%s\n' "$message" >&2; exit 1; }
+}
+
+forbid_wiring() {
+  local needle=$1 workflow=$2 message=$3
+  if grep -Fq "$needle" "$workflow"; then
+    printf '%s\n' "$message" >&2
+    exit 1
+  fi
+}
+
 test "$(release_allowed '{"announcement_is_prerelease":false,"publish_prereleases":false}')" = true
 test "$(release_allowed '{"announcement_is_prerelease":true,"publish_prereleases":false}')" = false
 test "$(release_allowed '{"announcement_is_prerelease":true,"publish_prereleases":true}')" = true
@@ -87,5 +100,22 @@ test -z "$(git -C "$bucket" status --porcelain)"
 node "$root/packaging/scripts/validate-scoop-manifest.js" "$bucket/bucket/stalelink.json"
 update_scoop_bucket "$bucket" 0.1.0 "${scoop_urls[@]}"
 test "$(git -C "$bucket" rev-list --count HEAD)" = 2
-grep -Fq 'update_scoop_bucket bucket ' "$root/.github/workflows/publish-scoop.yml"
-expect_fail grep -Fq 'render_scoop_manifest ' "$root/.github/workflows/publish-scoop.yml"
+require_wiring 'update_scoop_bucket bucket ' "$root/.github/workflows/publish-scoop.yml" 'publish-scoop.yml must call update_scoop_bucket so the tested helper owns the bucket layout'
+forbid_wiring 'render_scoop_manifest ' "$root/.github/workflows/publish-scoop.yml" 'publish-scoop.yml must not render the Scoop manifest directly; use update_scoop_bucket'
+
+tap="$tmp/tap"
+git init -q "$tap"
+printf 'class Stalelink < Formula\nend\n' > "$tmp/stalelink.rb"
+update_homebrew_tap "$tap" "$tmp/stalelink.rb" 0.1.0 >/dev/null
+test "$(git -C "$tap" ls-tree -r --name-only HEAD)" = Formula/stalelink.rb
+test -z "$(git -C "$tap" status --porcelain)"
+cmp "$tmp/stalelink.rb" "$tap/Formula/stalelink.rb"
+update_homebrew_tap "$tap" "$tmp/stalelink.rb" 0.1.0 >/dev/null
+test "$(git -C "$tap" rev-list --count HEAD)" = 1
+printf '# changed\n' >> "$tmp/stalelink.rb"
+update_homebrew_tap "$tap" "$tmp/stalelink.rb" 0.1.1 >/dev/null
+test "$(git -C "$tap" log --format=%s | tr '\n' ,)" = 'stalelink 0.1.1,stalelink 0.1.0,'
+cmp "$tmp/stalelink.rb" "$tap/Formula/stalelink.rb"
+git -C "$tap" show HEAD:Formula/stalelink.rb | cmp "$tmp/stalelink.rb" -
+test -z "$(git -C "$tap" status --porcelain)"
+bash "$root/packaging/scripts/test-homebrew-publish.sh"

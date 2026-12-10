@@ -41,15 +41,10 @@ jobs:
       TAG: ${{ inputs.tag || fromJson(inputs.plan).announcement_tag }}
       GH_TOKEN: ${{ secrets.PACKAGES_GITHUB_TOKEN }}
     steps:
+      # Deliberately checks out the workflow's own ref (not the release tag)
+      # so packaging-script fixes apply when re-publishing older tags.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Push cargo-dist-generated formula
-        run: |
-          set -euo pipefail
-          gh release download "$TAG" --repo jishnuteegala/stalelink --pattern stalelink.rb --dir .
-          git clone "https://x-access-token:${GH_TOKEN}@github.com/jishnuteegala/homebrew-tap.git" tap
-          mkdir -p tap/Formula
-          cp stalelink.rb tap/Formula/stalelink.rb
-          git -C tap config user.name 'github-actions[bot]'
-          git -C tap config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git -C tap add Formula/stalelink.rb
-          git -C tap diff --cached --quiet || git -C tap commit -m "stalelink ${TAG#v}"
-          git -C tap push
+        run: bash packaging/scripts/publish-homebrew.sh

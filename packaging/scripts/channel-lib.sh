@@ -79,6 +79,13 @@ update_scoop_bucket() {
   commit_channel_update "$repo" "stalelink $version" bucket/stalelink.json
 }
 
+update_homebrew_tap() {
+  local repo=$1 formula=$2 version=$3
+  mkdir -p "$repo/Formula"
+  cp "$formula" "$repo/Formula/stalelink.rb"
+  commit_channel_update "$repo" "stalelink $version" Formula/stalelink.rb
+}
+
 render_pkgbuild() {
   local template=$1 output=$2 version=$3 sha256=$4
   sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sha256/g" "$template" > "$output"
