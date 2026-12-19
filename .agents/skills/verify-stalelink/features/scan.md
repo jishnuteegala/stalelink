@@ -58,9 +58,11 @@ Preconditions:
 - Glob and exclude flags (`--include`, `--exclude`, `--exclude-url`,
   `--exclude-domain`) shrink the corpus silently; an unexpectedly empty report
   usually means an over-broad exclusion rather than clean documents.
-- `--auth` tiers above `off` touch real browser state, and the configured
-  default is `cookies` - drives that must stay offline must pass `--auth off`
-  explicitly and treat browser tiers as untested.
+- `--auth` tiers above `off` touch real browser state; the default is `off`,
+  and `stalelink.toml` cannot raise the tier (it is reset to `off` after the
+  file is read) - only `--auth` or `STALELINK_AUTH_AUTH` opts in, so a drive
+  that must stay offline passes `--auth off` explicitly to cancel an
+  environment-raised tier and treats browser tiers as untested.
 - The fail-on threshold compares by rank, not declaration order:
   `dead-certain > likely-dead > outdated > auth-walled > suspect`, so
   `--fail-on outdated` still passes auth-walled findings (rank 2 < 3) -
@@ -75,10 +77,11 @@ Preconditions:
   the human-readable detail (`anchor not found: #x`) is machine-formats-only
   (JSON `evidence` and SARIF result `properties.evidence`) - assert
   on URL + variant name or HTTP status, not the prose.
-- The directory walk honors `.gitignore`, `.ignore` and global git excludes,
-  and skips `.git`, `.hg`, `.jj` and `.svn` below the scan root; an
-  unexpectedly empty corpus inside a repository usually means ignore rules,
-  not clean documents.
+- The directory walk honors `.gitignore`, `.git/info/exclude` and global git
+  excludes only inside a repository (the `ignore` crate's `require_git`
+  default) while `.ignore` applies anywhere, and skips `.git`, `.hg`, `.jj`
+  and `.svn` below the scan root; an unexpectedly empty corpus inside a
+  repository usually means ignore rules, not clean documents.
 - Bare-URL detection skips Markdown code spans and code blocks and needs a
   dotted host or an IP (`https://www` and `http://localhost` are not
   links) - fixture URLs meant as findings belong in prose or link syntax.
@@ -89,15 +92,22 @@ Preconditions:
   requests; after HEAD 404, a live GET clears it or reports reachable-page
   findings like `PermanentRedirect`, while a GET failure, `Soft404`, or
   `LoginWall` keeps the 404.
-- The soft-404 sibling probe never runs for a bare site root (`/` without a
-  query), but query-selected roots (`/?p=123`) and deep
-  links into a single-page app that serves one shell for every route
-  still read as `Soft404`.
-- `stalelink.toml` discovery for `scan`/`fix` walks up from the first scan
-  path (an ancestor toml under TMPDIR can inject `output.fail-on` or
-  `cache.dir`), while `cache stats`/`cache clear` resolve config from cwd;
-  drives that must stay config-free should point `STALELINK_CACHE_DIR` and
-  check for ancestor tomls.
+- The soft-404 sibling probe never runs for a bare site root that stays a
+  bare root after redirects (`/` without a query, and the redirect target
+  also `/`), but a `/` that redirects non-permanently to `/old-home` (a
+  301/308 resolves as `PermanentRedirect` first), query-selected roots
+  (`/?p=123`), and deep links into a single-page app that serves one shell
+  for every route still read as `Soft404`.
+- `stalelink.toml` discovery for `scan`/`fix` pops lexical components of the
+  first scan path, so it climbs only the components that path literally
+  contains: an absolute path reaches every ancestor toml (one under TMPDIR
+  can inject `output.fail-on` or `cache.dir`), while `scratch/docs` checks
+  `scratch/docs`, `scratch`, then `.` and stops - a relative path climbs
+  above cwd only through explicit `..` components, and interior `..` probes
+  sibling directories too. `cache stats`/`cache clear` resolve from the
+  literal path `.`, so they see `./stalelink.toml` and nothing above; drives
+  that must stay config-free should point `STALELINK_CACHE_DIR` and check
+  for ancestor tomls.
 - `--auth browser` on the default build (no `live-browser` feature) prints
   a warning and exits 3; `--min-confidence` filters display only and never
   gates the exit code.

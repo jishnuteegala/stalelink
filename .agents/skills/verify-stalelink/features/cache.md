@@ -43,8 +43,9 @@ Preconditions:
 
 - Forgetting `STALELINK_CACHE_DIR` makes `stats`/`clear` operate on a cache
   chosen by precedence `STALELINK_CACHE_DIR` > `cache.dir` from a
-  `stalelink.toml` discovered upward from cwd > the real platform cache;
-  set it before any cache drive.
+  `stalelink.toml` in cwd (cache commands resolve config from the literal
+  path `.`, so only `./stalelink.toml` is found - no ancestor walk) > the
+  real platform cache; set it before any cache drive.
 - The default TTL is 24h; `--cache-ttl` takes humantime strings (`30m`,
   `12h`, `7d`) and an invalid value is a usage error (exit 2).
 - `--no-cache` bypasses both read and write, so a drive launched with it
