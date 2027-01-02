@@ -9,5 +9,10 @@
   "devDependencies": {
     "wrangler": "4.158.0",
     "yaml": "2.9.1"
+  },
+  "pnpm": {
+    "overrides": {
+      "ws": ">=8.23.4"
+    }
   }
 }
