@@ -15,6 +15,9 @@ updates:
       interval: monthly
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: gomod
     directory: /bench/go-port
     schedule:
